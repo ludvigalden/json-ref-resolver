@@ -1,4 +1,5 @@
 import { join } from '@stoplight/path';
+import { Dictionary } from '@stoplight/types';
 import * as fs from 'fs';
 import produce from 'immer';
 import * as _ from 'lodash';
@@ -1238,6 +1239,141 @@ describe('resolver', () => {
           },
         ],
       });
+    });
+  });
+
+  describe('remote uri chains', () => {
+    // reads `custom://<name>` documents from memory, finishing the reads named in `delays` late
+    const createReader = (docs: Dictionary<any>, delays: Dictionary<number> = {}): Types.IResolver => ({
+      async resolve(ref: URI): Promise<any> {
+        const name = ref.authority();
+        if (delays[name]) {
+          await new Promise(resolve => setTimeout(resolve, delays[name]));
+        }
+
+        return docs[name];
+      },
+    });
+
+    test.each([['no read'], ['slow']])(
+      'should resolve remote refs regardless of read order (%s finishing late)',
+      async (late: string) => {
+        // `many` points back at the root document 150 times, more than the uri depth limit of 100
+        const definitions = {};
+        const many = {};
+        for (let i = 0; i < 150; i++) {
+          definitions[`d${i}`] = { type: 'string' };
+          many[`p${i}`] = { $ref: `custom://root#/definitions/d${i}` };
+        }
+
+        const source = {
+          slow: { $ref: 'custom://slow' },
+          many: { $ref: 'custom://many' },
+          definitions,
+        };
+
+        const docs = {
+          root: source,
+          many,
+          slow: { leaf: { $ref: 'custom://leaf' } },
+          leaf: { ok: true },
+        };
+
+        const resolver = new Resolver({
+          resolvers: {
+            custom: createReader(docs, { [late]: 20 }),
+          },
+        });
+
+        const resolved = await resolver.resolve(source, { baseUri: 'custom://root' });
+
+        expect(resolved.errors).toEqual([]);
+        expect(resolved.result.slow).toEqual({ leaf: { ok: true } });
+        expect(resolved.result.many.p149).toEqual({ type: 'string' });
+      },
+    );
+
+    test.each([
+      ['no reads', {}],
+      ['reads', { obj1: 30, obj2: 20, obj3: 10 }],
+    ])(
+      'should stop at cross-file cycles entered from two places (%s finishing late)',
+      async (_late: string, delays: Dictionary<number>) => {
+        const docs = {
+          obj1: { one: true, foo: { $ref: 'custom://obj2' } },
+          obj2: { two: true, foo: { $ref: 'custom://obj3' } },
+          obj3: { three: true, foo: { $ref: 'custom://obj1' } },
+        };
+
+        const source = {
+          inner: {
+            data: { $ref: 'custom://obj1' },
+            back: { $ref: 'custom://obj3' },
+          },
+        };
+
+        const resolver = new Resolver({
+          resolvers: {
+            custom: createReader(docs, delays),
+          },
+        });
+
+        const resolved = await resolver.resolve(source);
+
+        expect(resolved.errors).toEqual([]);
+        expect(resolved.result).toEqual({
+          inner: {
+            data: {
+              one: true,
+              foo: {
+                two: true,
+                foo: {
+                  three: true,
+                  foo: { $ref: 'custom://obj1' },
+                },
+              },
+            },
+            back: {
+              three: true,
+              foo: {
+                one: true,
+                foo: {
+                  two: true,
+                  foo: { $ref: 'custom://obj3' },
+                },
+              },
+            },
+          },
+        });
+
+        // every document is read once
+        expect(resolver.uriCache.stats.misses).toEqual(3);
+      },
+    );
+
+    test('should still apply the uri depth limit to a deep chain', async () => {
+      const docs = {};
+      for (let i = 0; i < 150; i++) {
+        docs[`n${i}`] = { depth: i, next: { $ref: `custom://n${i + 1}` } };
+      }
+
+      const resolver = new Resolver({
+        resolvers: {
+          custom: createReader(docs),
+        },
+      });
+
+      const resolved = await resolver.resolve({ $ref: 'custom://n0' });
+
+      let node = resolved.result;
+      while (node.next && node.next.depth !== void 0) {
+        node = node.next;
+      }
+
+      // n0 is read with an empty chain, so the chain stops after n100
+      expect(node.depth).toEqual(100);
+      expect(node.next).toEqual({ $ref: 'custom://n101' });
+      expect(resolver.uriCache.stats.misses).toEqual(101);
     });
   });
 

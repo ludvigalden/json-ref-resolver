@@ -21,9 +21,21 @@ export class ResolveCrawler implements Types.ICrawler {
 
   private _runner: Types.IResolveRunner;
 
-  constructor(runner: Types.IResolveRunner, jsonPointer: Optional<string>, private _resolved: Types.IResolveResult) {
+  // the remote documents and refs that led to this crawl, see IResolveOpts
+  private _uriStack: string[];
+  private _refStack: string[];
+
+  constructor(
+    runner: Types.IResolveRunner,
+    jsonPointer: Optional<string>,
+    private _resolved: Types.IResolveResult,
+    uriStack: string[] = runner.uriStack,
+    refStack: string[] = [],
+  ) {
     this.jsonPointer = jsonPointer;
     this._runner = runner;
+    this._uriStack = uriStack;
+    this._refStack = refStack;
   }
 
   public computeGraph = (target: any, parentPath: string[] = [], parentPointer = '#', pointerStack: string[] = []) => {
@@ -104,7 +116,7 @@ export class ResolveCrawler implements Types.ICrawler {
             code: 'PARSE_POINTER',
             message: `'${ref}' JSON pointer is invalid`,
             uri: this._runner.baseUri,
-            uriStack: this._runner.uriStack,
+            uriStack: this._uriStack,
             pointerStack: [],
             path: [],
           });
@@ -182,8 +194,10 @@ export class ResolveCrawler implements Types.ICrawler {
       if (!this._runner.graph.hasNode(remoteRef)) this._runner.graph.addNode(remoteRef, { refMap: {} });
       if (this._runner.root !== remoteRef) this._runner.graph.addDependency(this._runner.root, remoteRef);
 
-      if (this._runner.dereferenceRemote && !this._runner.atMaxUriDepth()) {
-        this.resolvers.push(this._runner.lookupAndResolveUri(opts));
+      if (this._runner.dereferenceRemote && !this._runner.atMaxUriDepth(this._uriStack)) {
+        this.resolvers.push(
+          this._runner.lookupAndResolveUri({ ...opts, uriStack: this._uriStack, refStack: this._refStack }),
+        );
       }
     }
   };

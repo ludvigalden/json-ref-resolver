@@ -88,6 +88,20 @@ export interface IResolveOpts extends IResolverOpts {
   parentPath?: string[];
 
   pointerStack?: string[];
+
+  /**
+   * The remote documents that led to this resolution, outermost first.
+   *
+   * Set by the runner on each remote lookup; the URI depth limit applies to it.
+   */
+  uriStack?: string[];
+
+  /**
+   * The remote refs (URI and fragment) that led to this resolution, outermost first.
+   *
+   * Set by the runner on each remote lookup; a ref that is already on it is circular and left in place.
+   */
+  refStack?: string[];
 }
 
 /** The object returned from `await resolver.resolve()` */
@@ -224,6 +238,8 @@ export interface IRefHandlerOpts {
   resolvingPointer?: string;
   parentPath: string[];
   parentPointer: string;
+  uriStack?: string[];
+  refStack?: string[];
 }
 
 export interface IGraphNodeData {
@@ -255,7 +271,7 @@ export interface IResolveRunner {
   graph: DepGraph<IGraphNodeData>;
   root: string;
 
-  atMaxUriDepth: () => boolean;
+  atMaxUriDepth: (uriStack?: string[]) => boolean;
   resolve: (opts?: IResolveOpts) => Promise<IResolveResult>;
   computeRef: (opts: IComputeRefOpts) => URI | void | undefined;
   lookupAndResolveUri: (opts: IRefHandlerOpts) => Promise<IUriResult>;
@@ -266,7 +282,6 @@ export interface IResolveRunnerOpts extends IResolveOpts {
   root?: URI;
 
   depth?: number;
-  uriStack?: string[];
 }
 
 export interface ICrawler {

@@ -120,6 +120,8 @@ export class ResolveRunner implements Types.IResolveRunner {
 
     let targetPath: any;
     const jsonPointer = opts && opts.jsonPointer && opts.jsonPointer.trim();
+    const uriStack = (opts && opts.uriStack) || this.uriStack;
+    const refStack = (opts && opts.refStack) || [];
     if (jsonPointer && jsonPointer !== '#' && jsonPointer !== '#/') {
       try {
         targetPath = pointerToPath(jsonPointer);
@@ -128,7 +130,7 @@ export class ResolveRunner implements Types.IResolveRunner {
           code: 'PARSE_POINTER',
           message: `'${jsonPointer}' JSON pointer is invalid`,
           uri: this.baseUri,
-          uriStack: this.uriStack,
+          uriStack,
           pointerStack: [],
           path: [],
         });
@@ -144,7 +146,7 @@ export class ResolveRunner implements Types.IResolveRunner {
         code: 'POINTER_MISSING',
         message: `'${jsonPointer}' does not exist @ '${this.baseUri.toString()}'`,
         uri: this.baseUri,
-        uriStack: this.uriStack,
+        uriStack,
         pointerStack: [],
         path: targetPath || [],
       });
@@ -153,7 +155,7 @@ export class ResolveRunner implements Types.IResolveRunner {
     }
 
     // create our crawler instance
-    const crawler = new ResolveCrawler(this, jsonPointer, resolved);
+    const crawler = new ResolveCrawler(this, jsonPointer, resolved, uriStack, refStack);
 
     // crawl to build up the uriResolvers and pointerGraph
     crawler.computeGraph(resolved.result, targetPath, jsonPointer || '');
@@ -255,7 +257,7 @@ export class ResolveRunner implements Types.IResolveRunner {
                     message: `'${pointer}' does not exist`,
                     path: dependantPath,
                     uri: this.baseUri,
-                    uriStack: this.uriStack,
+                    uriStack,
                     pointerStack: [],
                   });
                 }
@@ -300,7 +302,7 @@ export class ResolveRunner implements Types.IResolveRunner {
             ref.fragment() !== '' ? `#${ref.fragment()}` : ``
           }' - ${String(e)}`,
           uri: ref,
-          uriStack: this.uriStack,
+          uriStack,
           pointerStack: [],
           path: targetPath,
         });
@@ -367,8 +369,8 @@ export class ResolveRunner implements Types.IResolveRunner {
     return ref;
   };
 
-  public atMaxUriDepth = () => {
-    return this.uriStack.length >= 100;
+  public atMaxUriDepth = (uriStack: string[] = this.uriStack) => {
+    return uriStack.length >= 100;
   };
 
   public lookupUri = async (opts: {
@@ -431,17 +433,22 @@ export class ResolveRunner implements Types.IResolveRunner {
   public lookupAndResolveUri = async (opts: Types.IRefHandlerOpts): Promise<Types.IUriResult> => {
     const { val, ref, resolvingPointer, parentPointer, pointerStack } = opts;
 
+    // the remote documents and refs that led to this lookup; each lookup extends its own copies, never the runner's
+    const uriStack = opts.uriStack || this.uriStack;
+    const refStack = opts.refStack || [];
+
     // slice to make a fresh copy since we mutate in crawler for performance
     const parentPath = opts.parentPath ? opts.parentPath.slice() : [];
 
     const uriCacheKey = this.computeUriCacheKey(ref);
+    const refKey = `${uriCacheKey}#${ref.fragment()}`;
     const lookupResult: Types.IUriResult = {
       uri: ref,
       pointerStack,
       targetPath: resolvingPointer === parentPointer ? [] : parentPath,
     };
 
-    if (this.uriStack.includes(uriCacheKey)) {
+    if (refStack.includes(refKey)) {
       lookupResult.resolved = {
         result: val,
         graph: this.graph,
@@ -454,16 +461,14 @@ export class ResolveRunner implements Types.IResolveRunner {
     } else {
       let uriResolver: ResolveRunner;
       const currentAuthority = this.baseUri.toString();
-      const newUriStack = currentAuthority && this.depth !== 0 ? currentAuthority : null;
+      const childUriStack = currentAuthority && this.depth !== 0 ? uriStack.concat(currentAuthority) : uriStack;
 
       try {
-        if (this.atMaxUriDepth()) {
+        if (this.atMaxUriDepth(uriStack)) {
           // safe guard against edge cases we might not have caught yet..
           // TODO: report this to bugsnag so we can track? throw it as some special
           // fatal error, that platform can look for and report (maybe other errors as well)?
-          throw new Error(
-            `Max uri depth (${this.uriStack.length}) reached. Halting, this is probably a circular loop.`,
-          );
+          throw new Error(`Max uri depth (${uriStack.length}) reached. Halting, this is probably a circular loop.`);
         }
 
         uriResolver = await this.lookupUri({
@@ -472,16 +477,12 @@ export class ResolveRunner implements Types.IResolveRunner {
           cacheKey: uriCacheKey,
           parentPath,
         });
-
-        if (newUriStack) {
-          uriResolver.uriStack = uriResolver.uriStack.concat(newUriStack);
-        }
       } catch (e) {
         lookupResult.error = {
           code: 'RESOLVE_URI',
           message: String(e),
           uri: ref,
-          uriStack: newUriStack ? this.uriStack.concat(newUriStack) : this.uriStack,
+          uriStack: childUriStack,
           pointerStack,
           path: parentPath,
         };
@@ -493,6 +494,8 @@ export class ResolveRunner implements Types.IResolveRunner {
         lookupResult.resolved = await uriResolver.resolve({
           jsonPointer: Utils.uriToJSONPointer(ref),
           parentPath,
+          uriStack: childUriStack,
+          refStack: refStack.concat(refKey),
         });
 
         // if pointer resolution failed, revert to the original value (which will be a $ref most of the time)
